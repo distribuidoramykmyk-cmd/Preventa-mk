@@ -1,0 +1,92 @@
+import streamlit as st
+from streamlit_gsheets import GSheetsConnection
+import pandas as pd
+from datetime import datetime
+
+# 1. Configuración visual
+st.set_page_config(page_title="Distribuidora M&K", layout="centered")
+
+# 2. Conexión con tu Google Sheets
+conn = st.connection("gsheets", type=GSheetsConnection)
+
+# 3. Control de Acceso (Seguridad)
+if "autenticado" not in st.session_state:
+    st.session_state["autenticado"] = False
+
+def login():
+    st.title("📦 Acceso Distribuidora M&K")
+    with st.form("Login"):
+        usuario = st.text_input("Usuario")
+        clave = st.text_input("Contraseña", type="password")
+        if st.form_submit_button("Entrar"):
+            # Usuarios configurados
+            if usuario == "vendedor" and clave == "ventasmk2026":
+                st.session_state["autenticado"] = True
+                st.session_state["rol"] = "vendedor"
+                st.rerun()
+            elif usuario == "admin" and clave == "adminmk2026":
+                st.session_state["autenticado"] = True
+                st.session_state["rol"] = "gerente"
+                st.rerun()
+            else:
+                st.error("Usuario o clave incorrectos")
+
+# --- LÓGICA DE LA APLICACIÓN ---
+if not st.session_state["autenticado"]:
+    login()
+else:
+    rol = st.session_state["rol"]
+    st.sidebar.write(f"Conectado como: **{rol.capitalize()}**")
+    if st.sidebar.button("Cerrar Sesión"):
+        st.session_state["autenticado"] = False
+        st.rerun()
+
+    # VISTA PARA EL VENDEDOR (PREVENTA)
+    if rol == "vendedor":
+        st.header("📝 Nueva Preventa")
+        
+        # Leer productos desde la pestaña 'Inventario'
+        df_inv = conn.read(worksheet="Inventario")
+        
+        with st.form("registro_pedido"):
+            cliente = st.text_input("Nombre del Cliente / Pulpería")
+            producto = st.selectbox("Seleccione el Producto", df_inv["Producto"].tolist())
+            cantidad = st.number_input("Cantidad", min_value=1, step=1)
+            
+            # Obtener el precio del producto seleccionado
+            precio_u = df_inv.loc[df_inv["Producto"] == producto, "Precio"].values[0]
+            total_pedido = cantidad * precio_u
+            
+            st.write(f"**Precio Unitario:** C$ {precio_u}")
+            st.subheader(f"Total: C$ {total_pedido}")
+            
+            if st.form_submit_button("Confirmar y Guardar Pedido"):
+                # Crear la nueva fila para la pestaña 'Ventas'
+                nueva_fila = pd.DataFrame([{
+                    "Fecha": datetime.now().strftime("%d/%m/%Y %H:%M"),
+                    "Cliente": cliente,
+                    "Producto": producto,
+                    "Cantidad": cantidad,
+                    "Total": total_pedido,
+                    "Vendedor": usuario
+                }])
+                
+                # Leer ventas viejas, sumar la nueva y subir a Google Sheets
+                df_ventas_actual = conn.read(worksheet="Ventas")
+                df_final = pd.concat([df_ventas_actual, nueva_fila], ignore_index=True)
+                conn.update(worksheet="Ventas", data=df_final)
+                
+                st.success("✅ ¡Pedido guardado exitosamente!")
+                st.balloons()
+
+    # VISTA PARA EL GERENTE (REPORTES)
+    elif rol == "gerente":
+        st.header("📊 Panel de Control - Gerencia")
+        df_ventas = conn.read(worksheet="Ventas")
+        
+        col1, col2 = st.columns(2)
+        col1.metric("Ventas Totales", f"C$ {df_ventas['Total'].sum()}")
+        col2.metric("Pedidos Realizados", len(df_ventas))
+        
+        st.subheader("Historial de Ventas")
+        st.dataframe(df_ventas)
